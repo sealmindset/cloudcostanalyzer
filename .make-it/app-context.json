@@ -1,0 +1,195 @@
+{
+  "project_name": "CloudCostAnalyzer",
+  "purpose": "AI-powered Azure cost analysis and ROI tool that pulls real pricing data to compare Azure services, calculate ROI for migrations, and replace opinions with facts during cost savings initiatives",
+  "project_type": "web-app",
+  "active_tiers": [0, 1],
+  "scaffold": "fastapi-nextjs",
+  "features": [
+    "Azure resource and pricing data via Microsoft Graph API and Azure Retail Prices API",
+    "Natural language AI chat for cost analysis questions",
+    "Cost comparison scenarios with annual spend deltas and ROI calculations",
+    "Knowledge library with shared catalog of past analyses",
+    "PDF report export for stakeholders",
+    "Admin panel with user management, AI prompts, and settings",
+    "Dashboard with recent analyses and cost-saving opportunities"
+  ],
+  "users": {
+    "description": "Everyone in the organization - DevOps, architects, finance, leadership",
+    "types": ["Super Admin", "Admin", "Analyst", "Viewer"],
+    "estimated_count": "hundreds",
+    "internal_or_external": "internal"
+  },
+  "auth": {
+    "needed": true,
+    "provider": "azure-ad",
+    "token_expiry": "8 hours"
+  },
+  "roles": ["Super Admin", "Admin", "Analyst", "Viewer"],
+  "permissions": {
+    "Super Admin": {
+      "description": "Full access to everything",
+      "capabilities": [
+        "all_admin_features",
+        "all_general_features",
+        "system_configuration",
+        "user_management",
+        "role_management",
+        "ai_prompt_management",
+        "settings_management",
+        "view_logs",
+        "create_comparisons",
+        "edit_comparisons",
+        "chat",
+        "knowledge_library_contribute",
+        "export_reports",
+        "view_dashboard"
+      ]
+    },
+    "Admin": {
+      "description": "AI prompt management, settings, user management, and all general features",
+      "capabilities": [
+        "ai_prompt_management",
+        "settings_management",
+        "user_management",
+        "create_comparisons",
+        "edit_comparisons",
+        "chat",
+        "knowledge_library_contribute",
+        "export_reports",
+        "view_dashboard"
+      ]
+    },
+    "Analyst": {
+      "description": "Create and edit comparisons, chat, contribute to knowledge library, export reports",
+      "capabilities": [
+        "create_comparisons",
+        "edit_comparisons",
+        "chat",
+        "knowledge_library_contribute",
+        "export_reports",
+        "view_dashboard"
+      ]
+    },
+    "Viewer": {
+      "description": "View-only access to comparisons, knowledge library, and dashboard",
+      "capabilities": [
+        "view_comparisons",
+        "view_knowledge_library",
+        "view_dashboard"
+      ]
+    }
+  },
+  "stack": {
+    "frontend": "Next.js 15",
+    "backend": "FastAPI",
+    "database": "PostgreSQL 16",
+    "orm": "SQLAlchemy",
+    "validation": "Pydantic",
+    "auth_tokens": "stateless-jwt",
+    "language": "python"
+  },
+  "ai": {
+    "needed": true,
+    "description": "Natural language cost analysis chat, automated comparison generation, knowledge library search",
+    "usage_level": "moderate",
+    "prompt_count_estimate": 6,
+    "prompts": [
+      "cost_comparison_analysis",
+      "roi_calculation",
+      "knowledge_search",
+      "general_chat",
+      "report_summary",
+      "scenario_recommendation"
+    ],
+    "agents": [
+      "CostAnalysisAgent",
+      "ROICalculatorAgent",
+      "KnowledgeSearchAgent"
+    ],
+    "who_edits_prompts": "developers",
+    "prompt_management_tier": 2
+  },
+  "ai_providers": {
+    "needed": true,
+    "primary": "anthropic_foundry",
+    "model_tiers": {
+      "heavy": "claude-opus-4-6",
+      "standard": "claude-sonnet-4-6",
+      "light": "claude-haiku-4-5"
+    }
+  },
+  "nemo_guardrails": {
+    "enabled": true,
+    "topic_domain": "Azure cloud cost analysis and ROI",
+    "attestation_mode": "snapshot"
+  },
+  "mock_services": {
+    "mock_oidc": {
+      "needed": true,
+      "host_port": 10090,
+      "container_port": 10090
+    },
+    "custom_mocks": [
+      {
+        "name": "mock-graph-api",
+        "port": 9001,
+        "endpoints_needed": ["subscriptions", "resources"]
+      },
+      {
+        "name": "mock-azure-pricing",
+        "port": 9002,
+        "endpoints_needed": ["retail-prices"]
+      }
+    ]
+  },
+  "cloud": {
+    "provider": "azure",
+    "region": "eastus2"
+  },
+  "pages": [
+    "dashboard",
+    "comparisons",
+    "comparisons/new",
+    "comparisons/[id]",
+    "chat",
+    "knowledge",
+    "reports",
+    "admin/users",
+    "admin/roles",
+    "admin/prompts",
+    "admin/settings",
+    "admin/logs"
+  ],
+  "env_vars": {
+    "AZURE_GRAPH_API_URL": {
+      "description": "Microsoft Graph API endpoint for Azure resource data",
+      "example": "https://management.azure.com"
+    },
+    "AZURE_PRICING_API_URL": {
+      "description": "Azure Retail Prices API endpoint",
+      "example": "https://prices.azure.com/api/retail/prices"
+    },
+    "AI_PROVIDER": {
+      "description": "AI provider identifier",
+      "value": "anthropic_foundry"
+    },
+    "AI_MODEL_HEAVY": {
+      "description": "Heavy-tier AI model for complex analysis",
+      "value": "claude-opus-4-6"
+    },
+    "AI_MODEL_STANDARD": {
+      "description": "Standard-tier AI model for general tasks",
+      "value": "claude-sonnet-4-6"
+    },
+    "AI_MODEL_LIGHT": {
+      "description": "Light-tier AI model for quick responses",
+      "value": "claude-haiku-4-5"
+    },
+    "AZURE_AI_FOUNDRY_ENDPOINT": {
+      "description": "Azure AI Foundry endpoint URL"
+    },
+    "AZURE_AI_FOUNDRY_API_KEY": {
+      "description": "Azure AI Foundry API key"
+    }
+  }
+}

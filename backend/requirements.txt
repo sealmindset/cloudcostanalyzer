@@ -1,0 +1,18 @@
+fastapi
+uvicorn[standard]
+sqlalchemy[asyncio]
+asyncpg
+alembic
+pydantic-settings
+PyJWT
+httpx
+python-multipart
+reportlab
+anthropic
+azure-identity
+msal
+
+# Test dependencies
+pytest
+pytest-asyncio
+aiosqlite
