@@ -15,6 +15,7 @@ from app.models.notification import Notification
 from app.models.permission import Permission, RolePermission
 from app.models.report import Report
 from app.models.role import Role
+from app.models.savings import SavingsSummary, SavingsSummaryItem
 from app.models.user import User
 
 __all__ = [
@@ -37,5 +38,7 @@ __all__ = [
     "Report",
     "Role",
     "RolePermission",
+    "SavingsSummary",
+    "SavingsSummaryItem",
     "User",
 ]

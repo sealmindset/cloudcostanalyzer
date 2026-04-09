@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { formatDateTime } from "@/lib/utils";
 import {
   Settings, Save, Eye, EyeOff, RefreshCw, History,
-  AlertTriangle,
+  AlertTriangle, Cloud, CheckCircle2, XCircle, Loader2, ExternalLink,
 } from "lucide-react";
 
 interface AppSetting {
@@ -24,6 +24,20 @@ interface AppSetting {
   updated_at: string;
 }
 
+interface AzureApiStatus {
+  name: string;
+  description: string;
+  accessible: boolean;
+  latency_ms: number;
+  detail: string | null;
+  error: string | null;
+}
+
+interface AzureConnectivityResult {
+  checked_at: string;
+  apis: AzureApiStatus[];
+}
+
 interface AuditLog {
   id: string;
   setting_id: string;
@@ -33,7 +47,7 @@ interface AuditLog {
   created_at: string;
 }
 
-type Tab = "settings" | "audit";
+type Tab = "settings" | "azure" | "audit";
 
 export default function SettingsPage() {
   const { hasPermission } = useAuth();
@@ -47,6 +61,8 @@ export default function SettingsPage() {
   const [edits, setEdits] = useState<Record<string, string | null>>({});
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [revealing, setRevealing] = useState<Record<string, boolean>>({});
+  const [azureStatus, setAzureStatus] = useState<AzureConnectivityResult | null>(null);
+  const [azureLoading, setAzureLoading] = useState(false);
 
   const fetchSettings = useCallback(async () => {
     try {
@@ -72,9 +88,22 @@ export default function SettingsPage() {
     fetchSettings();
   }, [fetchSettings]);
 
+  const fetchAzureStatus = useCallback(async () => {
+    setAzureLoading(true);
+    try {
+      const data = await apiGet<AzureConnectivityResult>("/admin/azure/connectivity");
+      setAzureStatus(data);
+    } catch (err) {
+      console.error("Failed to check Azure connectivity:", err);
+    } finally {
+      setAzureLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (tab === "audit") fetchAuditLogs();
-  }, [tab, fetchAuditLogs]);
+    if (tab === "azure") fetchAzureStatus();
+  }, [tab, fetchAuditLogs, fetchAzureStatus]);
 
   // Group settings by group_name
   const groups = settings.reduce<Record<string, AppSetting[]>>((acc, s) => {
@@ -220,6 +249,7 @@ export default function SettingsPage() {
       <div className="flex gap-1 border-b" style={{ borderColor: "var(--border)" }}>
         {([
           { id: "settings" as Tab, label: "Configuration", icon: Settings },
+          { id: "azure" as Tab, label: "Azure API Access", icon: Cloud },
           { id: "audit" as Tab, label: "Change History", icon: History },
         ]).map(({ id, label, icon: Icon }) => (
           <button
@@ -316,6 +346,157 @@ export default function SettingsPage() {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* Azure API Access tab */}
+      {tab === "azure" && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
+                These APIs power the AI chat&apos;s ability to analyze your actual Azure environment.
+                Access is managed through Azure RBAC -- this panel only tests connectivity.
+              </p>
+            </div>
+            <button
+              onClick={fetchAzureStatus}
+              disabled={azureLoading}
+              className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors"
+              style={{
+                borderColor: "var(--input)",
+                backgroundColor: "var(--background)",
+                color: "var(--foreground)",
+              }}
+            >
+              {azureLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              {azureLoading ? "Testing..." : "Test Connections"}
+            </button>
+          </div>
+
+          {/* Status Cards */}
+          <div className="rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--card)" }}>
+            {!azureStatus && !azureLoading ? (
+              <div className="px-5 py-8 text-center" style={{ color: "var(--muted-foreground)" }}>
+                <Cloud className="mx-auto mb-2 h-8 w-8 opacity-40" />
+                <p className="text-sm">Click &quot;Test Connections&quot; to check Azure API access.</p>
+              </div>
+            ) : azureLoading && !azureStatus ? (
+              <div className="px-5 py-8 text-center" style={{ color: "var(--muted-foreground)" }}>
+                <Loader2 className="mx-auto mb-2 h-8 w-8 animate-spin opacity-40" />
+                <p className="text-sm">Testing Azure API connectivity...</p>
+              </div>
+            ) : azureStatus ? (
+              <div className="divide-y" style={{ borderColor: "var(--border)" }}>
+                {azureStatus.apis.map((api) => (
+                  <div key={api.name} className="flex items-start gap-4 px-5 py-4">
+                    {/* Status indicator */}
+                    <div className="mt-0.5 shrink-0">
+                      {api.accessible ? (
+                        <CheckCircle2
+                          className="h-5 w-5"
+                          style={{ color: "oklch(0.65 0.2 145)" }}
+                        />
+                      ) : (
+                        <XCircle
+                          className="h-5 w-5"
+                          style={{ color: "var(--destructive)" }}
+                        />
+                      )}
+                    </div>
+
+                    {/* Info */}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-semibold">{api.name}</h3>
+                        {api.accessible ? (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: "color-mix(in oklch, oklch(0.65 0.2 145) 12%, transparent)",
+                              color: "oklch(0.65 0.2 145)",
+                            }}
+                          >
+                            Connected
+                          </span>
+                        ) : (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: "color-mix(in oklch, var(--destructive) 12%, transparent)",
+                              color: "var(--destructive)",
+                            }}
+                          >
+                            No Access
+                          </span>
+                        )}
+                        {api.latency_ms > 0 && (
+                          <span className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>
+                            {api.latency_ms}ms
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs" style={{ color: "var(--muted-foreground)" }}>
+                        {api.description}
+                      </p>
+                      {api.detail && (
+                        <p className="mt-1 text-xs font-medium" style={{ color: api.accessible ? "oklch(0.65 0.2 145)" : "var(--muted-foreground)" }}>
+                          {api.detail}
+                        </p>
+                      )}
+                      {api.error && (
+                        <p className="mt-1 text-xs" style={{ color: "var(--destructive)" }}>
+                          {api.error}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {/* Footer with timestamp */}
+            {azureStatus && (
+              <div
+                className="flex items-center justify-between border-t px-5 py-2.5"
+                style={{ borderColor: "var(--border)" }}
+              >
+                <p className="text-[10px]" style={{ color: "var(--muted-foreground)" }}>
+                  Last checked: {new Date(azureStatus.checked_at).toLocaleString()}
+                </p>
+                <div className="flex items-center gap-1 text-[10px]" style={{ color: "var(--muted-foreground)" }}>
+                  {azureStatus.apis.filter((a) => a.accessible).length} of {azureStatus.apis.length} APIs accessible
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Help text */}
+          <div
+            className="rounded-lg border px-4 py-3"
+            style={{
+              borderColor: "color-mix(in oklch, var(--primary) 30%, transparent)",
+              backgroundColor: "color-mix(in oklch, var(--primary) 5%, transparent)",
+            }}
+          >
+            <h4 className="text-xs font-semibold" style={{ color: "var(--primary)" }}>
+              How to get access
+            </h4>
+            <p className="mt-1 text-xs" style={{ color: "var(--muted-foreground)" }}>
+              Azure API access is granted through your organization&apos;s Azure RBAC.
+              If an API shows &quot;No Access&quot;, request the appropriate role through your
+              standard access request process:
+            </p>
+            <ul className="mt-2 space-y-1 text-xs" style={{ color: "var(--muted-foreground)" }}>
+              <li><strong>Resource Graph:</strong> Reader role on target subscriptions</li>
+              <li><strong>Cost Management:</strong> Cost Management Reader role</li>
+              <li><strong>Monitor Metrics:</strong> Monitoring Reader role</li>
+            </ul>
+          </div>
         </div>
       )}
 

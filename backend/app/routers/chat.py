@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ from app.database import get_db
 from app.middleware.permissions import require_permission
 from app.models.chat import ChatMessage, ChatSession
 from app.models.comparison import Comparison, ComparisonItem
+from app.models.savings import SavingsSummary, SavingsSummaryItem
 from app.schemas.auth import UserInfo
 from app.schemas.chat import (
     ChatMessageCreate,
@@ -26,6 +28,7 @@ from app.schemas.chat import (
     ResourceScanResult,
 )
 from app.schemas.comparison import ComparisonFromChatRequest, ComparisonOut
+from app.schemas.savings import SavingsSummaryFromChatRequest, SavingsSummaryOut
 from app.services.ai_provider import chat_completion, chat_completion_stream
 from app.services.resource_scanner import (
     format_resource_context,
@@ -287,26 +290,78 @@ async def send_message(
             tokens_used = 0
             model_used = ""
             chunk_count = 0
+
+            def status(text: str, progress: int) -> str:
+                return f"data: {json.dumps({'type': 'status', 'text': text, 'progress': progress})}\n\n"
+
+            yield status("Connecting to Claude Opus 4.6...", 10)
+
+            # Use a queue so we can send keepalives while waiting for AI
+            ai_queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+            async def _consume_stream():
+                """Read from AI provider and push chunks to the queue."""
+                try:
+                    async for chunk in chat_completion_stream(ai_messages):
+                        await ai_queue.put(chunk)
+                except Exception as e:
+                    await ai_queue.put({"type": "error", "error": str(e)})
+                finally:
+                    await ai_queue.put(None)  # sentinel
+
+            # Start consuming in background
+            stream_task = asyncio.create_task(_consume_stream())
+
             try:
-                async for chunk in chat_completion_stream(ai_messages):
+                first_chunk = True
+                waiting_seconds = 0
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(ai_queue.get(), timeout=5.0)
+                    except asyncio.TimeoutError:
+                        # No data yet -- send keepalive so proxy doesn't drop connection
+                        waiting_seconds += 5
+                        if first_chunk:
+                            phase = "Analyzing your Azure environment" if waiting_seconds < 30 else "Performing deep research"
+                            yield status(f"{phase}... ({waiting_seconds}s)", min(25, 10 + waiting_seconds // 3))
+                        else:
+                            yield ": keepalive\n\n"
+                        continue
+
+                    if chunk is None:
+                        break  # stream finished
+
                     if chunk["type"] == "content_delta":
+                        if first_chunk:
+                            yield status("Generating response...", 30)
+                            first_chunk = False
                         full_content += chunk["text"]
                         chunk_count += 1
+                        # Send progress updates every 20 chunks
+                        if chunk_count % 20 == 0:
+                            est = min(90, 30 + chunk_count // 2)
+                            yield status(f"Writing response... ({est}%)", est)
                         yield f"data: {json.dumps({'type': 'delta', 'text': chunk['text']})}\n\n"
+                    elif chunk["type"] == "status":
+                        yield status(chunk["text"], 20)
                     elif chunk["type"] == "message_complete":
                         tokens_used = chunk["input_tokens"] + chunk["output_tokens"]
                         model_used = chunk["model"]
                         logger.info("Stream complete: %d chunks, %d tokens", chunk_count, tokens_used)
                     elif chunk["type"] == "error":
-                        logger.error("AI stream error event: %s", chunk["error"])
+                        logger.error("AI stream error event: %s", chunk.get("error"))
                         yield f"data: {json.dumps({'type': 'error', 'error': chunk['error']})}\n\n"
                         return
             except Exception as e:
                 logger.error("Stream generator error: %s", e, exc_info=True)
                 yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
                 return
+            finally:
+                if not stream_task.done():
+                    stream_task.cancel()
 
             # Save assistant message to DB
+            yield status("Saving response...", 95)
             try:
                 assistant_message = ChatMessage(
                     session_id=session_id,
@@ -379,39 +434,48 @@ async def send_message(
 
 EXTRACT_COMPARISON_PROMPT = """\
 You are a structured data extractor. Analyze the entire conversation above \
-and extract a formal Azure service cost comparison.
+and extract a formal Azure cost analysis.
+
+This may be a comparison of two or more services, OR an analysis of resources \
+within a single service type (e.g. "which Log Analytics Workspaces to shut down", \
+"which VMs are idle", "which APIMs are underutilised").
 
 Return ONLY valid JSON (no markdown fences) with this exact structure:
 {
-  "title": "Short comparison title (e.g. 'Cosmos DB vs ACA Container PostgreSQL')",
-  "description": "One-paragraph summary of what is being compared and why",
-  "recommendation": "2-3 sentence executive summary: which option to choose and why",
+  "title": "Short title (e.g. 'Log Analytics Workspace Cost Audit' or 'Cosmos DB vs PostgreSQL')",
+  "description": "One-paragraph summary of what is being analysed and why",
+  "recommendation": "2-3 sentence executive summary: what to do and expected savings",
   "annual_savings": 51000,
   "roi_percentage": 75.0,
   "items": [
     {
-      "service_name": "Azure Cosmos DB",
-      "service_type": "Database",
-      "sku": "Provisioned 400 RU/s",
+      "service_name": "workspace-prod-01",
+      "service_type": "Log Analytics Workspace",
+      "sku": "PerGB2018",
       "region": "eastus2",
       "monthly_cost": 8000.00,
       "annual_cost": 96000.00,
-      "specs": {"vCores": null, "storage_gb": 100, "throughput": "400 RU/s"},
-      "pricing_source": "azure_retail_api"
+      "specs": {"retention_days": 90, "daily_ingestion_gb": 50},
+      "pricing_source": "azure_cost_management"
     }
   ],
-  "ai_analysis": "Full markdown analysis including:\\n- Cost comparison tables\\n- TCO breakdown\\n- Migration strategy with phases\\n- Risk assessment\\n- Survival calculus (immediate savings vs long-term TCO)\\n- Runway extension math\\n- When to revisit the decision\\n\\nUse tables, headers, bold, code blocks. Be thorough."
+  "ai_analysis": "Full markdown analysis including:\\n- Cost breakdown tables\\n- Kill/Cut/Keep recommendations per resource\\n- Migration or optimisation strategy\\n- Risk assessment\\n- Savings timeline\\n\\nUse tables, headers, bold, code blocks. Be thorough."
 }
 
 Rules:
-- Extract ALL services discussed, with real pricing from the conversation
-- annual_savings = difference between most expensive and recommended option
+- Extract ALL services or resources discussed, with real pricing from the conversation
+- Items can be individual resources (specific VMs, workspaces, APIMs) OR service categories
+- Include at least 1 item. For single-service audits, each item is one resource instance.
+- annual_savings = total estimated savings from recommended actions
 - roi_percentage = (savings / current_cost) * 100
-- ai_analysis should be comprehensive markdown (2000+ words) covering survival \
-calculus, migration phases, runway math, and actionable recommendations
-- Include at least 2 items (the services being compared)
+- ai_analysis should be comprehensive markdown covering actionable recommendations
 - If monthly_cost was discussed as hourly, multiply by 730 hours/month
 - If costs were given as ranges, use the midpoint
+- If the conversation includes Azure environment scan data with actual costs, use those real figures
+- CITATIONS: The ai_analysis field MUST use footnote citations [^1], [^2], etc. \
+for every pricing figure, cost claim, and SLA guarantee. Include a Sources section \
+at the end with full URLs to Azure pricing pages, documentation, and SLA pages. \
+Every pricing_source in items should be a specific URL or "azure_cost_management".
 """
 
 
@@ -529,3 +593,177 @@ async def create_comparison_from_chat(
     from app.routers.comparisons import _comparison_to_out
 
     return _comparison_to_out(comparison)
+
+
+# ---------------------------------------------------------------------------
+# Savings Summary extraction from chat
+# ---------------------------------------------------------------------------
+
+EXTRACT_SAVINGS_PROMPT = """\
+You are a structured data extractor. Analyze the entire conversation above \
+and extract ALL cost-saving opportunities that were discussed or identified.
+
+Return ONLY valid JSON (no markdown fences) with this exact structure:
+{
+  "title": "Short title naming the primary resource type (e.g. 'Azure APIM Cost Savings', 'Storage Account Optimization', 'Log Analytics Workspace Cleanup'). If multiple resource types, use the dominant one or 'Azure Multi-Service Savings'.",
+  "description": "One-paragraph summary of the savings analysis",
+  "recommendation": "2-3 sentence executive summary for leadership: total savings, top actions, urgency",
+  "items": [
+    {
+      "component": "workspace-prod-03",
+      "service_type": "Log Analytics Workspace",
+      "action": "Delete (abandoned -- zero ingestion 90+ days)",
+      "effort": "Low",
+      "current_monthly_cost": 2400.00,
+      "savings_monthly": 2400.00,
+      "savings_immediate": 2400.00,
+      "savings_30_day": 2400.00,
+      "savings_annual": 28800.00,
+      "details": "Zero ingestion for 90+ days, no queries in 60 days"
+    }
+  ],
+  "total_immediate_savings": 2400.00,
+  "total_monthly_savings": 3300.00,
+  "total_annual_savings": 39600.00,
+  "ai_analysis": "Full markdown analysis -- see rules below"
+}
+
+Rules:
+- Extract EVERY savings opportunity mentioned in any assistant message
+- Each item must be a specific, actionable resource or action with a named component
+- component = specific resource name (e.g. "apim-dev-gateway", "vm-batch-01") or \
+  category if multiple similar resources (e.g. "3x Deallocated VMs")
+- effort must be exactly "Low", "Medium", or "High":
+  - Low = can be done today, no approval needed, zero risk
+  - Medium = needs change window or team approval, minimal risk
+  - High = requires migration planning, has dependencies or risk
+- savings_immediate = savings from actions doable today (Low effort items)
+- savings_30_day = cumulative savings within 30 days (Low + Medium effort)
+- savings_annual = projected 12-month savings
+- current_monthly_cost = what the resource costs today per month
+- If the conversation includes Azure environment scan data with actual costs, \
+  use those REAL cost figures, not estimates
+- Include at least 1 item. If the conversation discussed many resources, include them all.
+- ai_analysis must be comprehensive markdown including:
+  - Executive summary paragraph
+  - Savings breakdown table by effort level (Low/Medium/High)
+  - Implementation phases with timelines
+  - Risk notes per high-effort item
+  - Total projected savings with confidence level
+  - Use citations [^N] with a Sources section for any pricing claims
+"""
+
+
+@router.post(
+    "/sessions/{session_id}/create-savings",
+    response_model=SavingsSummaryOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_savings_from_chat(
+    session_id: uuid.UUID,
+    data: SavingsSummaryFromChatRequest | None = None,
+    current_user: UserInfo = Depends(require_permission("savings", "create")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Extract a structured savings summary from a chat session using AI.
+
+    Reads the full conversation, sends it to Claude with a structured
+    extraction prompt, and creates a SavingsSummary with line items.
+    """
+    user_id = uuid.UUID(current_user.sub)
+
+    # Verify session belongs to user
+    result = await db.execute(
+        select(ChatSession).where(
+            ChatSession.id == session_id, ChatSession.user_id == user_id
+        )
+    )
+    session = result.scalar_one_or_none()
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found"
+        )
+
+    # Load all messages
+    msg_stmt = (
+        select(ChatMessage)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.created_at.asc())
+    )
+    msg_result = await db.execute(msg_stmt)
+    messages = msg_result.scalars().all()
+
+    if not messages:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Chat session has no messages to extract from",
+        )
+
+    # Build conversation for the AI, then append extraction instruction
+    ai_messages = [{"role": msg.role, "content": msg.content} for msg in messages]
+    ai_messages.append({"role": "user", "content": EXTRACT_SAVINGS_PROMPT})
+
+    try:
+        ai_response = await chat_completion(ai_messages)
+        response_text = ai_response["content"].strip()
+
+        # Strip markdown code fences if present
+        if response_text.startswith("```"):
+            response_text = response_text.split("\n", 1)[1]
+            response_text = response_text.rsplit("```", 1)[0].strip()
+
+        parsed = json.loads(response_text)
+    except json.JSONDecodeError as e:
+        logger.error("Failed to parse AI savings extraction: %s\nResponse: %s", e, response_text[:500])
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="AI could not extract savings data from this conversation. "
+            "Try asking more specific cost optimization questions first.",
+        )
+    except RuntimeError as e:
+        logger.error("AI provider error during savings extraction: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI service error: {e}",
+        )
+
+    # Create the savings summary
+    title = (data and data.title) or parsed.get("title", session.title or "Savings Summary")
+    summary = SavingsSummary(
+        title=title,
+        description=parsed.get("description"),
+        status="draft",
+        created_by_id=user_id,
+        total_immediate_savings=Decimal(str(round(float(parsed.get("total_immediate_savings", 0)), 2))),
+        total_monthly_savings=Decimal(str(round(float(parsed.get("total_monthly_savings", 0)), 2))),
+        total_annual_savings=Decimal(str(round(float(parsed.get("total_annual_savings", 0)), 2))),
+        recommendation=parsed.get("recommendation"),
+        ai_analysis=parsed.get("ai_analysis"),
+        source_chat_session_id=session_id,
+    )
+    db.add(summary)
+    await db.flush()  # Get summary.id for items
+
+    # Create savings items
+    for item_data in parsed.get("items", []):
+        item = SavingsSummaryItem(
+            summary_id=summary.id,
+            component=item_data.get("component", "Unknown"),
+            service_type=item_data.get("service_type", "Unknown"),
+            action=item_data.get("action", "Review"),
+            effort=item_data.get("effort", "Medium"),
+            current_monthly_cost=Decimal(str(round(float(item_data.get("current_monthly_cost", 0)), 2))),
+            savings_monthly=Decimal(str(round(float(item_data.get("savings_monthly", 0)), 2))),
+            savings_immediate=Decimal(str(round(float(item_data.get("savings_immediate", 0)), 2))),
+            savings_30_day=Decimal(str(round(float(item_data.get("savings_30_day", 0)), 2))),
+            savings_annual=Decimal(str(round(float(item_data.get("savings_annual", 0)), 2))),
+            details=item_data.get("details"),
+        )
+        db.add(item)
+
+    await db.commit()
+    await db.refresh(summary, attribute_names=["items", "created_by"])
+
+    from app.routers.savings import _summary_to_out
+
+    return _summary_to_out(summary)

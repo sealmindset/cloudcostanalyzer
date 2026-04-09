@@ -15,9 +15,10 @@ from app.routers import (
     prompts,
     reports,
     roles,
+    savings,
     users,
 )
-from app.routers import settings as settings_router
+from app.routers import azure_health, settings as settings_router
 
 app = FastAPI(title="cloud-cost-analyzer", version="0.1.0")
 
@@ -51,6 +52,7 @@ app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(permissions.router)
 app.include_router(settings_router.router)
+app.include_router(azure_health.router)
 app.include_router(logs.router)
 app.include_router(prompts.router)
 
@@ -58,6 +60,7 @@ app.include_router(prompts.router)
 app.include_router(comparisons.router)
 app.include_router(knowledge.router)
 app.include_router(reports.router)
+app.include_router(savings.router)
 app.include_router(chat.router)
 app.include_router(notifications.router)
 app.include_router(dashboard.router)

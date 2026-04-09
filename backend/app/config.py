@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     # AI provider configuration
     AI_PROVIDER: str = "anthropic_foundry"
     AI_MODEL_HEAVY: str = "cogdep-aifoundry-dev-eus2-claude-opus-4-6"
-    AI_MODEL_STANDARD: str = "cogdep-aifoundry-dev-eus2-claude-sonnet-4-5"
+    AI_MODEL_STANDARD: str = "cogdep-aifoundry-dev-eus2-claude-opus-4-6"
     AI_MODEL_LIGHT: str = "cogdep-aifoundry-dev-eus2-claude-haiku-4-5"
     AZURE_AI_FOUNDRY_ENDPOINT: str = "https://snapistg-scus.azure.sleepnumber.com/anthropic"
     AZURE_AI_FOUNDRY_API_KEY: str = ""

@@ -17,6 +17,7 @@ import {
   MessageSquare,
   BookOpen,
   FileText,
+  PiggyBank,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
@@ -40,6 +41,12 @@ const navItems: NavItem[] = [
     href: "/comparisons",
     icon: GitCompareArrows,
     permission: { resource: "comparisons", action: "read" },
+  },
+  {
+    label: "Savings",
+    href: "/savings",
+    icon: PiggyBank,
+    permission: { resource: "savings", action: "read" },
   },
   {
     label: "AI Chat",

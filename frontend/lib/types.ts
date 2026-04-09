@@ -202,6 +202,40 @@ export interface ComparisonItem {
   created_at: string;
 }
 
+export interface SavingsSummary {
+  id: string;
+  title: string;
+  description: string | null;
+  status: "draft" | "published" | "archived";
+  total_immediate_savings: number | null;
+  total_monthly_savings: number | null;
+  total_annual_savings: number | null;
+  ai_analysis: string | null;
+  recommendation: string | null;
+  source_chat_session_id: string | null;
+  created_by_id: string;
+  created_by_name: string | null;
+  items: SavingsSummaryItem[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavingsSummaryItem {
+  id: string;
+  summary_id: string;
+  component: string;
+  service_type: string;
+  action: string;
+  effort: "Low" | "Medium" | "High";
+  current_monthly_cost: number;
+  savings_monthly: number;
+  savings_immediate: number;
+  savings_30_day: number;
+  savings_annual: number;
+  details: string | null;
+  created_at: string;
+}
+
 export interface KnowledgeEntry {
   id: string;
   title: string;

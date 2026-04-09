@@ -25,6 +25,10 @@ import {
   X,
   Github,
   FolderOpen,
+  BookOpen,
+  ExternalLink,
+  Cloud,
+  PiggyBank,
 } from "lucide-react";
 
 interface AnalysisMode {
@@ -35,6 +39,13 @@ interface AnalysisMode {
   color: string;
   description: string;
   prompt: string;
+}
+
+/** Count footnote references in markdown content (e.g. [^1], [^2]) */
+function countCitations(content: string): number {
+  // Count unique footnote definitions [^N]: at start of line
+  const defs = content.match(/^\[\^[^\]]+\]:/gm);
+  return defs ? new Set(defs.map((d) => d.slice(0, d.length - 1))).size : 0;
 }
 
 const ANALYSIS_MODES: AnalysisMode[] = [
@@ -152,6 +163,7 @@ export default function ChatPage() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [creatingComparison, setCreatingComparison] = useState(false);
+  const [creatingSavings, setCreatingSavings] = useState(false);
   const [sessionDetail, setSessionDetail] = useState<ChatSessionDetail | null>(
     null,
   );
@@ -165,11 +177,38 @@ export default function ChatPage() {
   const [resourceInput, setResourceInput] = useState("");
   const [scanningResource, setScanningResource] = useState(false);
   const [showResourceInput, setShowResourceInput] = useState(false);
+  // Progress tracking
+  const [progressPhase, setProgressPhase] = useState<string | null>(null);
+  const [progressPct, setProgressPct] = useState(0);
+  const [progressStartTime, setProgressStartTime] = useState<number | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [timedOut, setTimedOut] = useState(false);
+  const [azureEnvEnabled, setAzureEnvEnabled] = useState(false);
+  const [azureEnvData, setAzureEnvData] = useState<string | null>(null);
+  const [azureEnvLoading, setAzureEnvLoading] = useState(false);
+  const [azureEnvError, setAzureEnvError] = useState<string | null>(null);
+  const [azureEnvCount, setAzureEnvCount] = useState<number>(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, []);
+
+  // Elapsed time timer during progress
+  useEffect(() => {
+    if (!progressStartTime) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const interval = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - progressStartTime) / 1000);
+      setElapsedSeconds(elapsed);
+      if (elapsed >= 180) {
+        setTimedOut(true);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [progressStartTime]);
 
   const fetchSessions = useCallback(async () => {
     try {
@@ -190,6 +229,26 @@ export default function ChatPage() {
           `/chat/sessions/${sessionId}`,
         );
         setSessionDetail(data);
+
+        // Orphan detection: if last message is from user with no assistant reply,
+        // the response was likely interrupted (page refresh mid-stream).
+        // Auto-retry loading after a short delay to check if backend finished saving.
+        const msgs = data.messages;
+        if (msgs.length > 0 && msgs[msgs.length - 1].role === "user") {
+          setTimeout(async () => {
+            try {
+              const refreshed = await apiGet<ChatSessionDetail>(
+                `/chat/sessions/${sessionId}`,
+              );
+              // If a new assistant message appeared, update
+              if (refreshed.messages.length > msgs.length) {
+                setSessionDetail(refreshed);
+              }
+            } catch {
+              // ignore -- we tried
+            }
+          }, 3000);
+        }
       } catch (err) {
         console.error("Failed to load session:", err);
       } finally {
@@ -224,6 +283,64 @@ export default function ChatPage() {
     scrollToBottom();
   }, [sessionDetail?.messages, scrollToBottom]);
 
+  const toggleAzureEnv = async () => {
+    if (modesLocked) return;
+    if (azureEnvEnabled) {
+      // Turning off
+      setAzureEnvEnabled(false);
+      setAzureEnvData(null);
+      setAzureEnvError(null);
+      setAzureEnvCount(0);
+      return;
+    }
+    // Turning on
+    fetchAzureEnv();
+  };
+
+  // Auto-fetch Azure environment data (used on new chat and initial load)
+  const fetchAzureEnv = useCallback(async () => {
+    setAzureEnvLoading(true);
+    setAzureEnvError(null);
+    try {
+      const data = await apiGet<{
+        success: boolean;
+        error: string | null;
+        resource_count?: number;
+        context: string;
+      }>("/admin/azure/environment");
+      if (data.success) {
+        setAzureEnvEnabled(true);
+        setAzureEnvData(data.context);
+        setAzureEnvCount(data.resource_count || 0);
+      } else {
+        // Azure not available -- silently leave toggle off
+        setAzureEnvEnabled(false);
+        setAzureEnvData(null);
+        setAzureEnvCount(0);
+      }
+    } catch {
+      // Azure not available -- silently leave toggle off
+      setAzureEnvEnabled(false);
+      setAzureEnvData(null);
+    } finally {
+      setAzureEnvLoading(false);
+    }
+  }, []);
+
+  // Auto-enable Azure environment data when opening an empty session
+  useEffect(() => {
+    if (
+      activeSessionId &&
+      sessionDetail &&
+      sessionDetail.messages.length === 0 &&
+      !azureEnvEnabled &&
+      !azureEnvLoading &&
+      !azureEnvData
+    ) {
+      fetchAzureEnv();
+    }
+  }, [activeSessionId, sessionDetail, azureEnvEnabled, azureEnvLoading, azureEnvData, fetchAzureEnv]);
+
   const handleNewChat = async () => {
     try {
       const session = await apiPost<ChatSession>("/chat/sessions", {});
@@ -233,6 +350,9 @@ export default function ChatPage() {
       setModesLocked(false);
       setAttachedResources([]);
       setShowResourceInput(false);
+      setAzureEnvError(null);
+      // Auto-enable Azure environment for new chats
+      fetchAzureEnv();
     } catch (err) {
       console.error("Failed to create session:", err);
     }
@@ -297,6 +417,10 @@ export default function ChatPage() {
     const userMessage = input.trim();
     setInput("");
     setSending(true);
+    setTimedOut(false);
+    setProgressPhase("Preparing request...");
+    setProgressPct(5);
+    setProgressStartTime(Date.now());
 
     // On first message in session, build context prefix for AI (not stored in DB)
     const isFirstMessage =
@@ -322,6 +446,14 @@ export default function ChatPage() {
       if (prefix) {
         setModesLocked(true);
       }
+    }
+    // Azure environment data is injected on EVERY message when enabled,
+    // so the AI always has access to the live resource inventory.
+    if (azureEnvEnabled && azureEnvData) {
+      setProgressPhase("Attaching Azure environment data...");
+      setProgressPct(8);
+      prefix += azureEnvData + "\n\n";
+      if (isFirstMessage) setModesLocked(true);
     }
 
     // Show user message immediately
@@ -357,6 +489,9 @@ export default function ChatPage() {
     // Accumulate streamed text outside React state for performance
     let streamedText = "";
 
+    setProgressPhase("Sending to Claude Opus 4.6...");
+    setProgressPct(10);
+
     try {
       await apiPostStream(
         `/chat/sessions/${activeSessionId}/messages?stream=true`,
@@ -364,8 +499,8 @@ export default function ChatPage() {
         // onDelta — append text chunk
         (text) => {
           streamedText += text;
-          const currentText = streamedText; // capture for closure
-          setSending(false); // hide "Analyzing..." on first chunk
+          const currentText = streamedText;
+          setSending(false);
           setSessionDetail((prev) => {
             if (!prev) return prev;
             return {
@@ -378,6 +513,9 @@ export default function ChatPage() {
         },
         // onDone — replace streaming message with final persisted message
         (finalMsg) => {
+          setProgressPhase(null);
+          setProgressPct(100);
+          setProgressStartTime(null);
           setSessionDetail((prev) => {
             if (!prev) return prev;
             return {
@@ -391,6 +529,8 @@ export default function ChatPage() {
         },
         // onError
         (error) => {
+          setProgressPhase(null);
+          setProgressStartTime(null);
           setSessionDetail((prev) => {
             if (!prev) return prev;
             return {
@@ -402,6 +542,11 @@ export default function ChatPage() {
               ),
             };
           });
+        },
+        // onStatus — progress phases from backend
+        (statusText, progress) => {
+          setProgressPhase(statusText);
+          if (progress > 0) setProgressPct(progress);
         },
       );
     } catch (err) {
@@ -419,6 +564,9 @@ export default function ChatPage() {
       });
     } finally {
       setSending(false);
+      setProgressPhase(null);
+      setProgressPct(0);
+      setProgressStartTime(null);
     }
   };
 
@@ -451,7 +599,9 @@ export default function ChatPage() {
       } else {
         const body = await response.text().catch(() => "");
         console.error("Comparison creation failed:", response.status, body);
-        alert("Could not create comparison. Make sure the conversation includes cost data for at least two services.");
+        let detail = "";
+        try { detail = JSON.parse(body).detail; } catch { detail = body; }
+        alert(detail || "Could not create comparison. Make sure the conversation includes cost analysis data.");
       }
     } catch (err) {
       // Network/timeout error — the backend may still be processing
@@ -460,6 +610,39 @@ export default function ChatPage() {
       router.push("/comparisons");
     } finally {
       setCreatingComparison(false);
+    }
+  };
+
+  const handleCreateSavings = async () => {
+    if (!activeSessionId || creatingSavings) return;
+    setCreatingSavings(true);
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 180000);
+      const response = await fetch(`/api/chat/sessions/${activeSessionId}/create-savings`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      if (response.ok) {
+        const savings = await response.json() as { id: string };
+        router.push(`/savings/${savings.id}`);
+      } else {
+        const body = await response.text().catch(() => "");
+        console.error("Savings creation failed:", response.status, body);
+        let detail = "";
+        try { detail = JSON.parse(body).detail; } catch { detail = body; }
+        alert(detail || "Could not create savings report. Make sure the conversation includes cost analysis data.");
+      }
+    } catch (err) {
+      console.error("Savings request error (may still complete):", err);
+      router.push("/savings");
+    } finally {
+      setCreatingSavings(false);
     }
   };
 
@@ -608,30 +791,56 @@ export default function ChatPage() {
                 {sessionDetail?.title || "New Chat"}
               </h2>
               {sessionDetail && sessionDetail.messages.length >= 2 && (
-                <button
-                  onClick={handleCreateComparison}
-                  disabled={creatingComparison}
-                  className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
-                  style={{
-                    borderColor: "var(--input)",
-                    backgroundColor: "var(--background)",
-                    color: "var(--foreground)",
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = "var(--accent)";
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = "var(--background)";
-                  }}
-                  title="Extract a structured comparison from this conversation"
-                >
-                  {creatingComparison ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <ArrowRightLeft className="h-3.5 w-3.5" />
-                  )}
-                  {creatingComparison ? "Extracting..." : "Create Comparison"}
-                </button>
+                <>
+                  <button
+                    onClick={handleCreateComparison}
+                    disabled={creatingComparison}
+                    className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
+                    style={{
+                      borderColor: "var(--input)",
+                      backgroundColor: "var(--background)",
+                      color: "var(--foreground)",
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = "var(--accent)";
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = "var(--background)";
+                    }}
+                    title="Extract a structured comparison from this conversation"
+                  >
+                    {creatingComparison ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ArrowRightLeft className="h-3.5 w-3.5" />
+                    )}
+                    {creatingComparison ? "Extracting..." : "Create Comparison"}
+                  </button>
+                  <button
+                    onClick={handleCreateSavings}
+                    disabled={creatingSavings}
+                    className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
+                    style={{
+                      borderColor: "var(--input)",
+                      backgroundColor: "var(--background)",
+                      color: "var(--foreground)",
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = "var(--accent)";
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = "var(--background)";
+                    }}
+                    title="Extract all savings opportunities from this conversation"
+                  >
+                    {creatingSavings ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <PiggyBank className="h-3.5 w-3.5" />
+                    )}
+                    {creatingSavings ? "Extracting..." : "Savings Report"}
+                  </button>
+                </>
               )}
             </div>
 
@@ -684,13 +893,70 @@ export default function ChatPage() {
                             {msg.content}
                           </p>
                         ) : (
-                          <div className="prose prose-sm dark:prose-invert max-w-none leading-relaxed [&_table]:text-sm [&_th]:px-3 [&_th]:py-1.5 [&_td]:px-3 [&_td]:py-1.5 [&_th]:text-left [&_table]:border-collapse [&_th]:border [&_td]:border [&_th]:border-border [&_td]:border-border [&_pre]:bg-black/10 [&_pre]:rounded-md [&_pre]:p-3 [&_code]:text-xs">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          <div className={cn(
+                            "prose prose-sm dark:prose-invert max-w-none leading-relaxed",
+                            "[&_table]:text-sm [&_th]:px-3 [&_th]:py-1.5 [&_td]:px-3 [&_td]:py-1.5 [&_th]:text-left [&_table]:border-collapse [&_th]:border [&_td]:border [&_th]:border-border [&_td]:border-border [&_pre]:bg-black/10 [&_pre]:rounded-md [&_pre]:p-3 [&_code]:text-xs",
+                            // Footnote citation styling
+                            "[&_sup]:text-[10px] [&_sup]:font-semibold",
+                            "[&_sup_a]:text-primary [&_sup_a]:no-underline [&_sup_a:hover]:underline",
+                            "[&_section.footnotes]:mt-4 [&_section.footnotes]:pt-3 [&_section.footnotes]:border-t [&_section.footnotes]:border-border",
+                            "[&_section.footnotes]:text-xs [&_section.footnotes]:opacity-80",
+                            "[&_section.footnotes_ol]:list-decimal [&_section.footnotes_ol]:pl-4 [&_section.footnotes_ol]:space-y-1",
+                            "[&_section.footnotes_li]:text-xs [&_section.footnotes_li]:leading-relaxed",
+                            "[&_section.footnotes_a]:text-primary [&_section.footnotes_a]:underline [&_section.footnotes_a:hover]:opacity-80",
+                            "[&_.data-footnote-backref]:text-[10px] [&_.data-footnote-backref]:ml-1 [&_.data-footnote-backref]:no-underline",
+                          )}>
+                            <ReactMarkdown
+                              remarkPlugins={[remarkGfm]}
+                              components={{
+                                // Make citation links open in new tabs
+                                a: ({ href, children, ...props }) => {
+                                  const isExternal = href?.startsWith("http");
+                                  return (
+                                    <a
+                                      href={href}
+                                      {...(isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                                      {...props}
+                                    >
+                                      {children}
+                                      {isExternal && (
+                                        <ExternalLink
+                                          className="inline-block ml-0.5 h-2.5 w-2.5 align-baseline opacity-50"
+                                          aria-hidden
+                                        />
+                                      )}
+                                    </a>
+                                  );
+                                },
+                              }}
+                            >
                               {msg.content}
                             </ReactMarkdown>
                           </div>
                         )}
-                        {msg.model_used && msg.model_used !== "error" && (
+                        {/* Footer: model info + citation count */}
+                        {msg.role === "assistant" && (
+                          <div className="mt-1.5 flex items-center gap-2 text-xs opacity-60">
+                            {msg.model_used && msg.model_used !== "error" && (
+                              <span>{msg.model_used} | {msg.tokens_used} tokens</span>
+                            )}
+                            {countCitations(msg.content) > 0 && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-medium"
+                                style={{
+                                  borderColor: "color-mix(in oklch, var(--primary) 40%, transparent)",
+                                  backgroundColor: "color-mix(in oklch, var(--primary) 8%, transparent)",
+                                  color: "var(--primary)",
+                                  opacity: 1,
+                                }}
+                              >
+                                <BookOpen className="h-2.5 w-2.5" />
+                                {countCitations(msg.content)} source{countCitations(msg.content) !== 1 ? "s" : ""} cited
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {msg.role === "user" && msg.model_used && msg.model_used !== "error" && (
                           <p className="mt-1 text-xs opacity-60">
                             {msg.model_used} | {msg.tokens_used} tokens
                           </p>
@@ -698,20 +964,55 @@ export default function ChatPage() {
                       </div>
                     </div>
                   ))}
-                  {sending && (
+                  {(sending || progressPhase) && (
                     <div className="flex justify-start">
                       <div
-                        className="rounded-xl rounded-bl-sm px-4 py-3 text-sm"
+                        className="rounded-xl rounded-bl-sm px-4 py-3 text-sm min-w-[280px]"
                         style={{
                           backgroundColor:
                             "color-mix(in oklch, var(--muted) 80%, transparent)",
                           color: "var(--muted-foreground)",
                         }}
                       >
-                        <div className="flex items-center gap-2">
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Analyzing...
+                        {/* Phase text + elapsed time */}
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                            <span>{progressPhase || "Preparing..."}</span>
+                          </div>
+                          {elapsedSeconds > 0 && (
+                            <span className="text-xs tabular-nums shrink-0 opacity-70">
+                              {Math.floor(elapsedSeconds / 60)}:{String(elapsedSeconds % 60).padStart(2, "0")}
+                            </span>
+                          )}
                         </div>
+                        {/* Progress bar */}
+                        {progressPct > 0 && (
+                          <div
+                            className="mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                            style={{ backgroundColor: "var(--muted)" }}
+                          >
+                            <div
+                              className="h-full rounded-full transition-all duration-500 ease-out"
+                              style={{
+                                width: `${progressPct}%`,
+                                backgroundColor: timedOut ? "var(--destructive)" : "var(--primary)",
+                              }}
+                            />
+                          </div>
+                        )}
+                        {/* Timeout warning */}
+                        {timedOut && (
+                          <p className="mt-2 text-xs" style={{ color: "var(--destructive)" }}>
+                            This is taking longer than expected. The response may still complete -- your message has been saved.
+                          </p>
+                        )}
+                        {/* Slow response hint */}
+                        {!timedOut && elapsedSeconds > 30 && (
+                          <p className="mt-1.5 text-[10px] opacity-60">
+                            Complex queries with web search can take 1-2 minutes
+                          </p>
+                        )}
                       </div>
                     </div>
                   )}
@@ -880,6 +1181,62 @@ export default function ChatPage() {
                 </div>
               </div>
             )}
+
+            {/* Azure Environment Toggle */}
+            <div
+              className="shrink-0 border-t px-4 py-2"
+              style={{ borderColor: "var(--border)" }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Cloud
+                    className="h-4 w-4"
+                    style={{ color: azureEnvEnabled ? "oklch(0.55 0.2 250)" : "var(--muted-foreground)" }}
+                  />
+                  <span className="text-xs font-medium" style={{ color: azureEnvEnabled ? "var(--foreground)" : "var(--muted-foreground)" }}>
+                    Live Azure Environment
+                  </span>
+                  {azureEnvEnabled && azureEnvCount > 0 && (
+                    <span
+                      className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        backgroundColor: "color-mix(in oklch, oklch(0.55 0.2 250) 12%, transparent)",
+                        color: "oklch(0.55 0.2 250)",
+                      }}
+                    >
+                      {azureEnvCount} resources
+                    </span>
+                  )}
+                  {azureEnvLoading && (
+                    <Loader2 className="h-3 w-3 animate-spin" style={{ color: "var(--muted-foreground)" }} />
+                  )}
+                  {azureEnvError && (
+                    <span className="text-[10px]" style={{ color: "var(--destructive)" }}>
+                      {azureEnvError}
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={toggleAzureEnv}
+                  disabled={modesLocked || azureEnvLoading}
+                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${modesLocked ? "opacity-40 cursor-not-allowed" : "cursor-pointer"}`}
+                  style={{
+                    backgroundColor: azureEnvEnabled ? "oklch(0.55 0.2 250)" : "var(--muted)",
+                  }}
+                  title={modesLocked ? "Cannot change after first message" : azureEnvEnabled ? "Disable Azure environment context" : "Query your live Azure environment and feed it to the AI"}
+                >
+                  <span
+                    className="inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform"
+                    style={{ transform: azureEnvEnabled ? "translateX(17px)" : "translateX(3px)" }}
+                  />
+                </button>
+              </div>
+              {!modesLocked && !azureEnvEnabled && (
+                <p className="mt-1 ml-6 text-[10px]" style={{ color: "var(--muted-foreground)" }}>
+                  Scans your Azure subscriptions via Resource Graph so the AI knows your actual resources
+                </p>
+              )}
+            </div>
 
             {/* Analysis Mode Toggles */}
             <div

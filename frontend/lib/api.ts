@@ -95,6 +95,7 @@ export async function apiPostStream(
   onDelta: (text: string) => void,
   onDone: (message: Record<string, unknown>) => void,
   onError: (error: string) => void,
+  onStatus?: (text: string, progress: number) => void,
 ): Promise<void> {
   const response = await fetch(`${BASE_URL}${path}`, {
     method: "POST",
@@ -127,6 +128,7 @@ export async function apiPostStream(
       try {
         const payload = JSON.parse(line.slice(6));
         if (payload.type === "delta") onDelta(payload.text);
+        else if (payload.type === "status") onStatus?.(payload.text, payload.progress ?? 0);
         else if (payload.type === "done") onDone(payload.message);
         else if (payload.type === "error") onError(payload.error);
       } catch {
